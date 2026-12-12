@@ -29,6 +29,7 @@ local function vehicle(damage, price)
     local v = { spec_wearable = { damage = damage, totalAmount = 0.5, wearableComponents = {} } }
     function v:getFullName() return "Test Tractor" end
     function v:getRepairPrice() return price end
+    function v:getOwnerFarmId() return v.ownerFarm or 1 end
     -- Wearable:repairVehicle (server): charge, then damage 0.
     function v:repairVehicle()
         money = money - self:getRepairPrice()
@@ -40,17 +41,20 @@ end
 WearableRepairEvent = { new = function(veh, atSellingPoint) return { vehicle = veh, atSellingPoint = atSellingPoint } end }
 -- The server's run of the event (WearableRepairEvent:run).
 local function serverRuns(evt) if evt.vehicle ~= nil and evt.vehicle.repairVehicle ~= nil then evt.vehicle:repairVehicle(evt.atSellingPoint) end end
+local queued
+local function flush() for _, e in ipairs(queued) do serverRuns(e) end queued = {} end
 local function connect(mode)
-    sent = {}
+    sent = {}; queued = {}
     if mode == "none" then g_client = nil; return end
-    g_client = { getServerConnection = function() return { sendEvent = function(_, e) sent[#sent + 1] = e; if mode == "host" then serverRuns(e) end end } end }
+    g_client = { getServerConnection = function() return { sendEvent = function(_, e) sent[#sent + 1] = e; if mode == "host" then serverRuns(e) elseif mode == "late" then queued[#queued + 1] = e end end } end }
 end
 InfoDialog = { show = function(t) dialogs[#dialogs + 1] = t end }
 g_i18n = { getText = function(_, k) return k end }
 
 local function setup(veh, farmId)
     dialogs = {}
-    g_currentMission.getMoney = function() return money end
+    g_currentMission.time = 1000
+    g_farmManager = { getFarmById = function(_, id) if id == 1 then return { money = money } elseif id == 2 then return { money = 5 } end end }
     g_currentMission.getIsServer = function() return true end
     g_currentMission.placeableSystem = { placeables = { { spec_workshop = {}, getOwnerFarmId = function() return farmId end } } }
     local data = { invalidated = 0 }
@@ -69,7 +73,8 @@ local function setup(veh, farmId)
     function ui:getContentScrollY() return 0 end
     function ui:drawRule(y) return y - 4 end
     function ui:drawSection(y) return y - 10 end
-    function ui:drawRow(y) return y - 10 end
+    ui.rowsDrawn = {}
+    function ui:drawRow(y, l, val) self.rowsDrawn[#self.rowsDrawn + 1] = tostring(l) .. "=" .. tostring(val) return y - 10 end
     function ui:drawBar(y) return y - 6 end
     function ui:setContentHeight() end
     function ui:drawInfoIcon() end
@@ -131,7 +136,7 @@ group("E edges", function()
     local ok = pcall(ui.repair)
     T.ok("E1 no client connection: no error, nothing sent, nothing refreshed", ok and #sent == 0 and ui.system.data.invalidated == 0 and v.spec_wearable.damage == 0.8)
     connect("host")
-    local noRepair = { spec_wearable = { damage = 0.8 } }
+    local noRepair = { spec_wearable = { damage = 0.8 }, getRepairPrice = function() return 1 end, getOwnerFarmId = function() return 1 end }
     function noRepair:getFullName() return "X" end
     local ui2 = click(noRepair)
     local ok2 = pcall(ui2.repair)
@@ -151,4 +156,35 @@ group("E edges", function()
     g_currentMission.placeableSystem.placeables[1].getOwnerFarmId = function() return 2 end
     FarmTabletUI._appDrawers[FT.APP.WORKSHOP](ui5)
     T.ok("E5 a workshop of another farm: no button (unchanged)", ui5.repair == nil)
+end)
+
+group("P delayed server answer, and the owner farm", function()
+    money = 10000; connect("late")
+    local v = vehicle(0.8, 1500)
+    local ui = click(v)
+    local firstRepair = ui.repair
+    firstRepair()
+    T.eq("P1 a client: one event sent, the repair not yet applied", #sent .. "/" .. v.spec_wearable.damage, "1/0.8")
+    -- The page is drawn again before the server answers: no button, a note, so no second charge.
+    ui.repair = nil; ui.rowsDrawn = {}
+    FarmTabletUI._appDrawers[FT.APP.WORKSHOP](ui)
+    T.ok("P2 while the answer is out the button is not drawn", ui.repair == nil)
+    firstRepair()
+    T.eq("P2b a second click on the old handler while the answer is out sends nothing", #sent, 1)
+    flush()
+    T.eq("P3 the server's answer charges once", money, 8500)
+    g_currentMission.time = 1000 + 5001
+    v.spec_wearable.damage = 0.8
+    ui.repair = nil
+    FarmTabletUI._appDrawers[FT.APP.WORKSHOP](ui)
+    T.ok("P4 after 5 s with the damage still there the button is back (the server refused)", type(ui.repair) == "function")
+    -- A vehicle of another farm: that farm's money decides.
+    g_currentMission.time = 1000
+    money = 10000; connect("host")
+    local other = vehicle(0.8, 1500); other.ownerFarm = 2
+    click(other, 1).repair()
+    T.ok("P5 the owner farm cannot pay: nothing sent, message shown, though the player's farm could", #sent == 0 and dialogs[1] == "shop_messageNotEnoughMoneyToBuy")
+    local noPrice = vehicle(0.8, 1); noPrice.getRepairPrice = nil
+    click(noPrice).repair()
+    T.eq("P6 a vehicle with no repair price: nothing sent", #sent, 0)
 end)

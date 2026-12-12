@@ -195,7 +195,10 @@ FarmTabletUI:registerDrawer(FT.APP.WORKSHOP, function(self)
 
     y = self:drawRow(y - FT.py(4), "Operating Hours", selData.opHours .. " h")
 
-    if #workshops > 0 and wearPct > 2 then
+    local pendingUntil = self.system.workshopRepairPending and self.system.workshopRepairPending[sel]
+    -- While a sent repair is unanswered (5 s) the button is not drawn: no second charge.
+    local repairPending = pendingUntil ~= nil and pendingUntil > (g_currentMission.time or 0)
+    if #workshops > 0 and wearPct > 2 and not repairPending then
         y = y - FT.py(8)
         local _, repairBtn = self:drawButton(y, FT.l10nAuto("REPAIR VEHICLE"), FT.C.BTN_PRIMARY, {
                 onClick = function()
@@ -203,14 +206,23 @@ FarmTabletUI:registerDrawer(FT.APP.WORKSHOP, function(self)
                     -- screen sends. The server charges the repair price to the vehicle's
                     -- farm and sets the damage to 0 (WearableRepairEvent, Wearable:repairVehicle).
                     local repaired = false
-                    if sel.repairVehicle ~= nil and WearableRepairEvent ~= nil
+                    local pend = self.system.workshopRepairPending
+                    local now = g_currentMission.time or 0
+                    if pend ~= nil and pend[sel] ~= nil and pend[sel] > now then return end
+                    if sel.repairVehicle ~= nil and sel.getRepairPrice ~= nil and WearableRepairEvent ~= nil
                         and g_client ~= nil and g_client:getServerConnection() ~= nil then
-                        local canPay = true
-                        if sel.getRepairPrice ~= nil and g_currentMission.getMoney ~= nil then
-                            canPay = g_currentMission:getMoney() >= sel:getRepairPrice()
+                        -- The server charges the vehicle's own farm, so that farm's money is what counts.
+                        local canPay = false
+                        local ownerFarm = sel.getOwnerFarmId and g_farmManager and g_farmManager:getFarmById(sel:getOwnerFarmId())
+                        if ownerFarm ~= nil and ownerFarm.money ~= nil then
+                            canPay = ownerFarm.money >= sel:getRepairPrice()
                         end
                         if canPay then
                             g_client:getServerConnection():sendEvent(WearableRepairEvent.new(sel, true))
+                            -- The server applies the repair; on a client the result arrives later.
+                            -- Until then (5 s) the button is not drawn, so a second click cannot charge twice.
+                            self.system.workshopRepairPending = self.system.workshopRepairPending or {}
+                            self.system.workshopRepairPending[sel] = now + 5000
                             repaired = true
                         elseif InfoDialog ~= nil and g_i18n ~= nil then
                             InfoDialog.show(g_i18n:getText("shop_messageNotEnoughMoneyToBuy"))
