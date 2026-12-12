@@ -57,3 +57,10 @@
 
 ## Blocked / waiting on
 - [!] Pocket Profile app (waits on: FS25_WorkerCosts built + stable, and the sprite art pipeline decision).
+
+## 2026-12-12: the Workshop app's REPAIR VEHICLE button repairs through the engine
+
+- [x] `src/apps/WorkshopApp.lua` (REPAIR VEHICLE click): checks the money against `getRepairPrice()` and sends `WearableRepairEvent.new(vehicle, true)` to the server connection. The old direct writes and the `VehicleRepairEvent` branch are gone.
+- [x] Tests: `tools/test/lua/FT-workshop_repair_engine_test.lua` (20 checks, through the registered drawer and its onClick), `tools/test/mutate_ft_workshop_repair_engine.py` (15 mutants, all killed).
+- [~] In game and multiplayer not tested.
+- [ ] The help text of the REPAIR BUTTON says "instantly restore"; it does not say the repair now costs the engine's price. Not changed here (the help strings are in the translation files).
